@@ -49,8 +49,11 @@ final class SyncService: ObservableObject {
     private var lastLocalCommitAt = Date.distantPast
 
     /// 这次 `EKEventStoreChanged` 是不是被自己刚才那次 commit 触发的。
+    ///
+    /// 窗口从 2.5 秒收到 1.5 秒：2.5 秒太长，用户连着操作时窗口永远是「热」的，
+    /// 外部改动只能一直等，看起来就是「双向同步慢半拍」。
     var isSelfTriggeredChange: Bool {
-        Date().timeIntervalSince(lastLocalCommitAt) < 2.5
+        Date().timeIntervalSince(lastLocalCommitAt) < 1.5
     }
 
     private func noteLocalCommit() {
@@ -59,6 +62,13 @@ final class SyncService: ObservableObject {
 
     /// 因为「自己 commit 的回声」而推迟的补拉任务。见 `pullExternalOrDefer`。
     private var catchUpPullWorkItem: DispatchWorkItem?
+    /// 这次补拉的**约定时刻**。
+    ///
+    /// 以前每来一条变更通知就 `cancel` 再重排 2.6 秒后执行 —— 用户在页面上连着点几下，
+    /// 每次本地改动都会把「回声窗口」刷新一遍，于是那个补拉被无限往后推，
+    /// 外部改动（共享清单里别人建的任务）要等用户停下来才进得来。
+    /// 现在只认「最早的那个时刻」：已经排好的补拉不会被新的往后挤。
+    private var catchUpDueAt: Date?
     /// 提醒事项的拉取是异步的（`fetchReminders` 回调）。在它回来之前，
     /// 不能再开一轮全量拉取，否则两轮回调会各自 `apply` 一次 —— 轻则白做，
     /// 重则同一批提醒被导入两次。这里用「在飞 + 待补」两个标记串起来。
@@ -287,6 +297,27 @@ final class SyncService: ObservableObject {
     /// App 内数据变化时只推送本地改动到系统。
     /// 之前这里会顺带全量拉取全部提醒事项（真机上能阻塞主线程数秒），
     /// 是「创建任务后面板停留数秒」的根因；全量拉取只在系统数据变化 / 回到前台时做。
+    ///
+    /// **合并**：一次交互往往会连发好几条 `.flowTaskDataDidChange`（落库、重排、
+    /// 建下一次重复任务各一条）。以前每条都单独走一轮推送，而每次推送里至少有一次
+    /// `store.save(commit: true)` —— 那是同步写盘 + iCloud 回写，主线程上几十毫秒起步，
+    /// 连做三次就是明显的「点一下要等一下」。现在合并成一次。
+    private var pushWorkItem: DispatchWorkItem?
+
+    func schedulePush(context: ModelContext, delay: Double = 0.5) {
+        guard isEnabled, remindersGranted || calendarGranted else { return }
+        pushWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pushWorkItem = nil
+            Perf.measure("同步：推送本地改动") {
+                self.pushLocalChangesIfNeeded(context: context)
+            }
+        }
+        pushWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
     func pushLocalChangesIfNeeded(context: ModelContext) {
         guard isEnabled, remindersGranted || calendarGranted else { return }
         // 正在拉取（或刚有一轮还没收尾）：先记下来，等这一轮结束再推。
@@ -307,15 +338,14 @@ final class SyncService: ObservableObject {
 
     func syncIfNeeded(context: ModelContext) {
         guard isEnabled, remindersGranted || calendarGranted else { return }
-        catchUpPullWorkItem?.cancel()
-        catchUpPullWorkItem = nil
+        cancelCatchUpPull()
         guard !isSyncing, !reminderPullInFlight else {
             scheduleCatchUpPull(context: context, after: 0.9)
             return
         }
         isSyncing = true
-        pushLocalChanges(context: context)
-        if calendarGranted { pullExternalEvents(context: context) }
+        Perf.measure("同步：推送本地改动（全量同步）") { pushLocalChanges(context: context) }
+        if calendarGranted { Perf.measure("同步：拉取系统日程") { pullExternalEvents(context: context) } }
         try? context.save()
         pullRemindersThenFinish(context: context, status: "最近同步：")
     }
@@ -323,14 +353,13 @@ final class SyncService: ObservableObject {
     /// 系统侧数据变化时由根视图调用
     func pullExternalChanges(context: ModelContext) {
         guard isEnabled, remindersGranted || calendarGranted else { return }
-        catchUpPullWorkItem?.cancel()
-        catchUpPullWorkItem = nil
+        cancelCatchUpPull()
         guard !isSyncing, !reminderPullInFlight else {
             scheduleCatchUpPull(context: context, after: 0.9)
             return
         }
         isSyncing = true
-        if calendarGranted { pullExternalEvents(context: context) }
+        if calendarGranted { Perf.measure("同步：拉取系统日程") { pullExternalEvents(context: context) } }
         try? context.save()
         pullRemindersThenFinish(context: context, status: "已从系统同步：")
     }
@@ -344,23 +373,41 @@ final class SyncService: ObservableObject {
     func pullExternalOrDefer(context: ModelContext) {
         guard isEnabled, remindersGranted || calendarGranted else { return }
         if isSelfTriggeredChange {
-            scheduleCatchUpPull(context: context, after: 2.6)
+            // 窗口内先不拉（多半是自己 commit 的回声），窗口过后补一次。
+            scheduleCatchUpPull(context: context, after: 1.6)
         } else if isSyncing || reminderPullInFlight {
             // 正在忙：这一条不能丢，等这一轮收尾再补拉。
-            scheduleCatchUpPull(context: context, after: 1.0)
+            scheduleCatchUpPull(context: context, after: 0.6)
         } else {
             pullExternalChanges(context: context)
         }
     }
 
     /// 把「补拉」统一排到稍后，并保证同一时间只有一个待执行的补拉。
+    ///
+    /// 关键约束：**已排的那次只能提前，不能被往后推**。连续操作时每一条通知都想
+    /// 「等 1.6 秒后再说」，如果每次都取消重排，外部改动就永远等不到。
     private func scheduleCatchUpPull(context: ModelContext, after seconds: Double) {
+        let due = Date().addingTimeInterval(seconds)
+        if catchUpPullWorkItem != nil, let existing = catchUpDueAt, existing <= due {
+            // 已经有一次更早（或同样早）的补拉在排队，保持原计划。
+            return
+        }
         catchUpPullWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
+            self?.catchUpPullWorkItem = nil
+            self?.catchUpDueAt = nil
             self?.pullExternalChanges(context: context)
         }
         catchUpPullWorkItem = item
+        catchUpDueAt = due
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)
+    }
+
+    private func cancelCatchUpPull() {
+        catchUpPullWorkItem?.cancel()
+        catchUpPullWorkItem = nil
+        catchUpDueAt = nil
     }
 
     /// 提醒事项的拉取是异步的：等 `fetchReminders` 真正回来、`apply` 完，
@@ -688,6 +735,7 @@ final class SyncService: ObservableObject {
     }
 
     private func apply(reminders: [EKReminder], context: ModelContext) {
+        let start = Perf.begin()
         let descriptor = FetchDescriptor<TaskItem>()
         var local = (try? context.fetch(descriptor)) ?? []
 
@@ -724,6 +772,11 @@ final class SyncService: ObservableObject {
             entity: .reminder,
             context: context
         )
+        // 上面这一步会 `context.delete` 掉几条。`local` 里那些对象此刻已经失效，
+        // 而下面的循环还要读它们的属性（重名判断里的 `recurrence` / `title` / `dueDate`）——
+        // SwiftData 对已删除的模型取属性会直接 trap（真机上就是 SIGTRAP 闪退，
+        // 日志里只能看到一条信号名）。这里重取一份，只留还活着的。
+        local = (try? context.fetch(descriptor)) ?? []
 
         for reminder in reminders {
             let identifier = reminder.calendarItemIdentifier
@@ -835,13 +888,17 @@ final class SyncService: ObservableObject {
         // 从这里进来的任务（尤其是**共享清单里别人新建的**）没走过本地的新建 / 改期动作，
         // 所以从来没人给它们排过全屏闹钟 —— 现象就是「B 看到是紧急、也收到普通通知，
         // 但到点没有全屏闹钟」。闹钟是本机各排一条，这里补一轮对账。
-        UrgentAlarmService.reconcile(context: context)
+        Perf.measure("同步：全屏闹钟对账") {
+            UrgentAlarmService.reconcile(context: context)
+        }
         // 从系统拉进来的任务（共享清单里别人建的）没走过本地「新建 / 改期」，
         // 本地通知也不会自己排上。通知 RootView 重算一次窗口，B 这边才不会只有闹钟、
         // 没有普通的提前提醒。
         NotificationCenter.default.post(name: .flowTaskExternalTasksImported, object: nil)
         // 导入完成后标签集合可能变了，让创建面板的下一次弹出拿到最新的一份。
         tagsScannedAt = nil
+        Perf.end("同步：应用 \(reminders.count) 条提醒事项", since: start, threshold: 0.12)
+        CrashLog.step("同步：提醒事项已应用（\(reminders.count) 条 / 本地 \(local.count) 条）")
     }
 
     /// 提醒事项里的重复规则 → 本地规则。
@@ -941,13 +998,16 @@ final class SyncService: ObservableObject {
 
     private func apply(events: [EKEvent], context: ModelContext) {
         let descriptor = FetchDescriptor<TaskItem>()
-        let local = (try? context.fetch(descriptor)) ?? []
+        var local = (try? context.fetch(descriptor)) ?? []
 
         mirrorDeletions(
             externalIDs: Set(events.map { $0.eventIdentifier }),
             entity: .calendar,
             context: context
         )
+        // 同 `apply(reminders:)`：镜像删除之后旧数组里的对象已经失效，
+        // 下面按 `calendarEventIdentifier` 认亲时读它们会 trap。
+        local = (try? context.fetch(descriptor)) ?? []
 
         for event in events {
             let identifier = event.eventIdentifier

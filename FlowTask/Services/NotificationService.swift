@@ -152,16 +152,32 @@ final class NotificationService: NSObject, ObservableObject {
             to: due
         ) ?? due
 
+        let identifier = task.uuid.uuidString
+        let title = task.title
+        let body = reminderBody(for: task)
+
+        // 同一个 id、同样的标题 / 正文 / 触发时刻，本次运行里已经排过就不必再发一次 XPC。
+        // 启动 / 回前台都会 `force: true` 重排整个窗口，一次就是几十条
+        // `UNUserNotificationCenter.add` —— 每条都要和 usernotificationsd 往返一趟。
+        // 提醒的显示内容只由这三样决定，三样都没变就没有重排的意义。
+        // （改标题、改提前量、改日期都会让其中一样变化，所以不会漏更新。）
+        if let last = scheduledStamps[identifier],
+           last.title == title,
+           last.body == body,
+           abs(last.fire.timeIntervalSince(fireDate)) < 1 {
+            return
+        }
+
         let content = UNMutableNotificationContent()
         // 标题放任务名、正文放时间。
         //
         // 以前反过来（标题「任务提醒」、正文只有任务名）：锁屏上第一行看起来
         // 像是 App 名字，而且完全看不出这条提醒是几点的事 —— 用户得回 App 里找。
-        content.title = task.title
-        content.body = reminderBody(for: task)
+        content.title = title
+        content.body = body
         content.sound = SoundLibrary.shared.selectedSound
         content.categoryIdentifier = Self.categoryIdentifier
-        content.userInfo = ["taskID": task.uuid.uuidString]
+        content.userInfo = ["taskID": identifier]
 
         let components = Calendar.current.dateComponents(
             [.year, .month, .day, .hour, .minute],
@@ -169,7 +185,7 @@ final class NotificationService: NSObject, ObservableObject {
         )
         let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
         let request = UNNotificationRequest(
-            identifier: task.uuid.uuidString,
+            identifier: identifier,
             content: content,
             trigger: trigger
         )
@@ -177,13 +193,18 @@ final class NotificationService: NSObject, ObservableObject {
         // 以前这里只 print，真机上看不到 —— 加上诊断页就能看见到底是谁被系统拒了。
         //
         // 先把标题取成字符串：add 的回调落在后台队列，那里再碰 SwiftData 对象不安全。
-        let title = task.title
-        let stamp = fireDate.chineseFullDate
+        // 时间文案也留到回调里再拼：正常路径上一句都用不到，却在每条通知上白跑一次
+        // 日期格式化（一次重排 60 条就是 60 次）。
+        let fired = fireDate
+        scheduledStamps[identifier] = ScheduledEntry(fire: fireDate, title: title, body: body)
         UNUserNotificationCenter.current().add(request) { [weak self] error in
             guard let error else { return }
             CrashLog.step("通知调度失败 \(title)：\(error.localizedDescription)")
             DispatchQueue.main.async {
+                let stamp = fired.chineseFullDate
                 self?.lastErrorMessage = "\(stamp) · \(title)：\(error.localizedDescription)"
+                // 排失败了，把「已排」的记录撤掉，下一轮重排会再试一次。
+                self?.scheduledStamps.removeValue(forKey: identifier)
             }
         }
     }
@@ -215,10 +236,30 @@ final class NotificationService: NSObject, ObservableObject {
     /// 3. 超出预算的**主动不排**（而不是交给系统随机丢），并在诊断页报数。
     /// - Parameter force: 启动 / 回前台时传 true（重新算整个窗口）；
     ///   改期这类「已经单独排过自己那条」的场景传 false，只有真的超预算才动全窗口，
-    ///   免得每拖一下都把 60 条重排一遍（那本身也是个耗电项）。
+    /// 延迟合并一次窗口重排。
+    ///
+    /// 完成一条任务会连着触发「撤销旧提醒 → 建下一次重复 → 排新提醒 → 重算窗口」，
+    /// 改期 / 批量操作更是一串。以前每次操作都当场把全库读一遍再算一遍触发时刻，
+    /// 连着操作就是连着做。合并到一小段窗口里只做最后一次，结果完全一样。
+    private var windowWorkItem: DispatchWorkItem?
+
+    func scheduleWindowReschedule(context: ModelContext, force: Bool = false, delay: Double = 0.45) {
+        windowWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.windowWorkItem = nil
+            Perf.measure("通知：窗口重排（force=\(force)）") {
+                self.rescheduleWindow(context: context, force: force)
+            }
+        }
+        windowWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
     func rescheduleWindow(context: ModelContext, force: Bool = true) {
-        let descriptor = FetchDescriptor<TaskItem>()
-        let tasks = (try? context.fetch(descriptor)) ?? []
+        let start = Perf.begin()
+        let tasks: [TaskItem] = (try? context.fetch(FetchDescriptor<TaskItem>())) ?? []
+        Perf.end("通知：读取全部任务", since: start)
         rescheduleWindow(tasks: tasks, force: force)
     }
 
@@ -232,13 +273,12 @@ final class NotificationService: NSObject, ObservableObject {
             UrgentAlarmService.reconcile(tasks: tasks)
         }
 
-        var armed: [TaskItem] = []
+        var staleCandidates: [String] = []
         var wanted: [(fire: Date, task: TaskItem)] = []
         for task in tasks {
-            // armed 收**全部**任务，不是只收「开着提醒」的：
-            // 把提醒开关关掉、或者清掉日期之后，之前排的那条请求还躺在系统队列里，
-            // 没人会去撤它（下次照样响）。用全量 uuid 做差集才能一并清干净。
-            armed.append(task)
+            // 已经排过提醒的任务才可能留下待发请求：从没开过提醒的 uuid 上不可能有残留。
+            // （以前这里收的是**全部**任务，多建一个几百条的空数组，最后又被同一个条件筛掉。）
+            if task.reminderEnabled { staleCandidates.append(task.uuid.uuidString) }
             guard task.reminderEnabled, task.dueDate != nil, !task.isCompleted else { continue }
             let fire = fireDate(for: task)
             guard fire > now else { continue }
@@ -268,12 +308,10 @@ final class NotificationService: NSObject, ObservableObject {
         // 旧请求不会自己消失，而调用方未必走过 cancel。清一次很便宜。
         // 只看「开过提醒」的任务：从来没开过提醒的，identifier 上不可能有残留请求。
         // 这样正常改期时这个集合是空的，不会每拖一下都发一次 XPC 去删。
-        let staleIDs = armed
-            .filter { $0.reminderEnabled }
-            .map { $0.uuid.uuidString }
-            .filter { !keepIDs.contains($0) }
+        let staleIDs = staleCandidates.filter { !keepIDs.contains($0) }
         if !staleIDs.isEmpty {
             center.removePendingNotificationRequests(withIdentifiers: staleIDs)
+            for id in staleIDs { scheduledStamps.removeValue(forKey: id) }
         }
 
         // 没超预算时不用重排整个窗口：调用方（改期 / 改优先级）已经单独排过自己那条，
@@ -345,18 +383,33 @@ final class NotificationService: NSObject, ObservableObject {
         }
     }
 
+    /// 本次运行里已经排给系统的提醒：[任务 uuid : 触发时刻 + 显示内容]。
+    ///
+    /// 只用来「幂等跳过」：同一个 id、同一份内容、同一个触发时刻再排一遍是纯浪费
+    /// （每条一次 XPC）。撤销时必须同步删掉对应记录，否则会出现「以为还排着、
+    /// 其实已经被撤了」—— 那会变成到点不响，所以下面 `cancel` / 清 stale 都一起维护这张表。
+    private struct ScheduledEntry {
+        let fire: Date
+        let title: String
+        let body: String
+    }
+
+    private var scheduledStamps: [String: ScheduledEntry] = [:]
+
     func cancel(for task: TaskItem) {
         cancel(id: task.uuid)
     }
 
     /// 按 uuid 撤通知：删除任务时对象已经作废，只能靠这个 id 来撤。
     func cancel(id: UUID) {
+        scheduledStamps.removeValue(forKey: id.uuidString)
         UNUserNotificationCenter.current().removePendingNotificationRequests(
             withIdentifiers: [id.uuidString]
         )
     }
 
     func cancelAll() {
+        scheduledStamps.removeAll()
         UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
     }
 

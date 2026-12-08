@@ -11,6 +11,7 @@ enum TaskActions {
         task.isCompleted.toggle()
         task.completedDate = task.isCompleted ? Date() : nil
         task.needsExternalSync = true
+        CrashLog.step("任务：\(task.isCompleted ? "完成" : "取消完成") \(task.title.prefix(20))")
 
         // 勾选这一下只改内存状态：列表要立刻按「已完成」重排并跑完动画。
         //
@@ -43,6 +44,7 @@ enum TaskActions {
         context: ModelContext,
         notificationService: NotificationService?
     ) {
+        let start = Perf.begin()
         if completed {
             notificationService?.cancel(for: task)
             UrgentAlarmService.cancel(for: task)
@@ -68,7 +70,9 @@ enum TaskActions {
         save(context)
         // 完成一条就腾出一个通知名额：让窗口重算一次，
         // 原本因为超出预算没排上的那条能补进来（没超预算时这一步是空操作）。
-        notificationService?.rescheduleWindow(context: context, force: false)
+        // 走延迟合并版：连着勾几条只算最后一次。
+        notificationService?.scheduleWindowReschedule(context: context, force: false)
+        Perf.end("完成一条的后续（通知/闹钟/重复任务）", since: start, threshold: 0.1)
     }
 
     static func complete(
@@ -118,10 +122,12 @@ enum TaskActions {
     ) {
         // 先把要用的东西读出来：`context.delete` 之后这个对象就作废了，属性不能再碰。
         let uuid = task.uuid
+        let title = String(task.title.prefix(24))
         let externalIDs = DeletedTaskExternalIDs(
             reminderID: task.reminderIdentifier,
             eventID: task.calendarEventIdentifier
         )
+        CrashLog.mark("任务：删除 \(title)")
 
         // 只做「标记删除 + 落盘」：这两句必须在调用方的 `withAnimation` 事务里同步跑完，
         // `@Query` 才会当帧少一条，行收起 / 下面的行上移才有动画可看。
@@ -160,7 +166,7 @@ enum TaskActions {
         refreshReminder(task, notificationService: notificationService)
         // 改期把这条推到了队列更靠后的位置：如果任务多到超过系统 64 条上限，
         // 光排自己这一条是不够的（会被后面的挤掉），必须让窗口重新算一次优先级。
-        notificationService?.rescheduleWindow(context: context, force: false)
+        notificationService?.scheduleWindowReschedule(context: context, force: false)
         save(context)
     }
 

@@ -319,6 +319,17 @@ struct CalendarTasksView: View {
         Int(calendar.startOfDay(for: selectedDate).timeIntervalSince1970)
     }
 
+    /// 选中这一天的起止区间。
+    ///
+    /// 判断「任务是不是这天的」用 `start <= due < end` 就够 —— 纯 `Date` 比较，
+    /// 每条任务零次日历运算。以前用的是 `calendar.isDate(_:inSameDayAs:)`：
+    /// 那要把两个日期都拆成年月日再比，一屏几十条 × 每次重绘都要重算。
+    private var selectedDayRange: (start: Date, end: Date) {
+        let start = calendar.startOfDay(for: selectedDate)
+        let end = calendar.date(byAdding: .day, value: 1, to: start) ?? start.addingTimeInterval(86_400)
+        return (start, end)
+    }
+
     private func rebuildDayModels() {
         cachedDayModels = buildDayModels()
     }
@@ -436,13 +447,45 @@ struct CalendarTasksView: View {
     private var fullGridHeight: CGFloat { CGFloat(monthRowCount) * rowPitch }
 
     private var selectedDateTasks: [TaskItem] {
-        tasks.filter { task in
+        let range = selectedDayRange
+        let start = range.start
+        let end = range.end
+        return tasks.filter { task in
             guard let due = task.dueDate else { return false }
-            return calendar.isDate(due, inSameDayAs: selectedDate)
+            return due >= start && due < end
         }
         .sorted { lhs, rhs in
             if lhs.isCompleted != rhs.isCompleted { return !lhs.isCompleted }
             return (lhs.dueDate ?? .distantFuture) < (rhs.dueDate ?? .distantFuture)
+        }
+    }
+
+    /// 正在播「收起」动画、还没真正落库删除的任务。
+    ///
+    /// 为什么需要：`context.delete` + `@Query` 的刷新时机不受我们控制，
+    /// 直接在 `withAnimation` 里删，行有时候是「啪」一下消失（@Query 的刷新落在
+    /// 事务之外，SwiftUI 拿不到「这一行少了」这个差异）。现在先把它从可见列表里摘掉，
+    /// 行按过渡动画滑走、下面的行补上来，0.26 秒之后才真正删库 —— 动画一定看得见。
+    @State private var deletingTaskIDs: Set<UUID> = []
+
+    private func deleteWithAnimation(_ task: TaskItem) {
+        let uuid = task.uuid
+        guard !deletingTaskIDs.contains(uuid) else { return }
+        CrashLog.step("日历：删除任务 \(task.title.prefix(20))")
+        withAnimation(.easeInOut(duration: 0.24)) {
+            _ = deletingTaskIDs.insert(uuid)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) {
+            // 退场动画播完再动库：SwiftData 的 delete + save 是同步跑主线程的，
+            // 和动画抢同一帧会把「行滑走」那一帧整帧吞掉。
+            withAnimation(.easeInOut(duration: 0.18)) {
+                TaskActions.delete(
+                    task,
+                    context: context,
+                    notificationService: notificationService
+                )
+            }
+            deletingTaskIDs.remove(uuid)
         }
     }
 
@@ -454,7 +497,11 @@ struct CalendarTasksView: View {
         // 「当天的任务」和「纪念日倒计时」以前在 body 里被引用三四次（`isEmpty` 一次、
         // `ForEach` 一次、表头再数一次），每一次都是全量 filter + 排序，农历纪念日还要
         // 各扫一遍日期。这里取一次快照，下面所有位置共用。
-        let dayTasks = selectedDateTasks
+        let dayTasksAll = selectedDateTasks
+        // 正在播退场动画的那几条先从列表里摘掉，行才会「滑走」而不是「消失」。
+        // 判断「这一天有没有安排」仍然看完整的一份，否则删最后一条的那 0.26 秒里
+        // 会先闪一下「这一天没有安排」。
+        let dayTasks = dayTasksAll.filter { !deletingTaskIDs.contains($0.uuid) }
         let anniversaryEntries = upcomingAnniversaries
 
         return NavigationStack {
@@ -486,7 +533,7 @@ struct CalendarTasksView: View {
                 dayHeaderRow(taskCount: dayTasks.count)
 
                 if dayTasksExpanded {
-                    if dayTasks.isEmpty && systemEventRows.isEmpty && selectedCycleRow == nil {
+                    if dayTasksAll.isEmpty && systemEventRows.isEmpty && selectedCycleRow == nil {
                         Text("这一天没有安排")
                             .foregroundStyle(.secondary)
                             .listRowBackground(Color.clear)
@@ -549,13 +596,9 @@ struct CalendarTasksView: View {
                                 .tint(.orange)
 
                                 Button(role: .destructive) {
-                                    withAnimation(.easeInOut(duration: 0.22)) {
-                                        TaskActions.delete(
-                                            task,
-                                            context: context,
-                                            notificationService: notificationService
-                                        )
-                                    }
+                                    // 走带退场的删除：行先滑走、下面的行补上来，
+                                    // 0.26s 之后才真正落库（见 `deleteWithAnimation`）。
+                                    deleteWithAnimation(task)
                                 } label: {
                                     Label("删除", systemImage: "trash")
                                 }
@@ -563,6 +606,14 @@ struct CalendarTasksView: View {
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                            // 删除时整行往左收走：`ForEach` 的数据里少了这一条，
+                            // 系统会按这条过渡把它推出去，而不是直接消失。
+                            .transition(
+                                .asymmetric(
+                                    insertion: .opacity,
+                                    removal: .move(edge: .leading).combined(with: .opacity)
+                                )
+                            )
                         }
 
                         // 系统日历日程：不再单独分组，与任务一起按时间混排展示。
@@ -1168,6 +1219,7 @@ struct CalendarTasksView: View {
 
     private func reloadSystemEvents() {
         let mirrored = Set(tasks.compactMap { $0.calendarEventIdentifier })
+        let start = Perf.begin()
         systemEventRows = syncService.systemEvents(on: selectedDate)
             .filter { !mirrored.contains($0.eventIdentifier) }
             .map { event in
@@ -1181,6 +1233,7 @@ struct CalendarTasksView: View {
                     colorHex: event.calendar?.safeColorHex ?? "#4F8DF7"
                 )
             }
+        Perf.end("日历：读取当天系统日程", since: start)
     }
 
     /// 把整个月的系统日程读出来：月历格子上的色条 + 节假日名字。
@@ -1199,10 +1252,12 @@ struct CalendarTasksView: View {
             return
         }
 
+        let start = Perf.begin()
         let events = syncService.systemEvents(
             from: calendar.startOfDay(for: firstCell),
             to: end
         )
+        Perf.end("日历：读取整月系统日程（\(events.count) 条）", since: start, threshold: 0.1)
 
         var holidays: [Int: String] = [:]
         for event in events {

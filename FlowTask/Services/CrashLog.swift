@@ -23,7 +23,7 @@ enum CrashLog {
     static var crashURL: URL { folder.appending(path: "crash.log") }
 
     /// 保留的步骤条数：够覆盖一次交互，又不至于让日志膨胀。
-    private static let maxLines = 400
+    private static let maxLines = 500
     private static let lock = NSLock()
     private static var installed = false
     private static var lineCount = 0
@@ -56,16 +56,32 @@ enum CrashLog {
 
     // MARK: - 步骤
 
-    /// 合并窗口。以前是 0.35 秒 —— 运行期最多每分钟 170 次 fsync，
-    /// 而这套日志只是给崩溃兜底用的，没必要一直掐着闪存写。
-    /// 2 秒一次；进后台、崩溃回调、读日志前都会强制落盘，最后几步不会丢。
-    private static let flushDelay: TimeInterval = 2.0
+    /// 合并窗口。
+    ///
+    /// 以前是每步都 `open + write + fsync`，一次点击五六个步骤就能吃掉几十毫秒；
+    /// 后来改成 2 秒合并，但那个窗口对「刚启动就崩」的现场太长了 ——
+    /// 崩在窗口内时最后几步还在内存里，等于什么都没留下。
+    /// 现在 0.8 秒，并且写到 12 行就主动落盘一次：正常交互下磁盘压力仍然很小，
+    /// 崩溃现场却基本完整。
+    private static let flushDelay: TimeInterval = 0.8
+    /// 攒到这么多行就先落一次盘。
+    private static let flushThreshold = 12
     /// 内存队列上限：万一 flush 被拖住，也不会无限涨。
-    private static let maxPendingLines = 400
+    private static let maxPendingLines = 300
 
-    /// 记一步。只进内存队列，2 秒内合并成一次写盘。
+    /// 记一步。只进内存队列，短窗口内合并成一次写盘。
     static func step(_ text: String) {
         append("[\(clock())] \(text)")
+    }
+
+    /// 记一步，并且**立刻落盘**。
+    ///
+    /// 给「崩在这里就什么都查不到」的那几步用：启动序列的每个阶段、页签切换、
+    /// 任务完成 / 删除 / 改期的第一笔、同步的每个阶段。
+    /// 一次 fsync 是毫秒级，这些位置一秒最多几次，不影响手感。
+    static func mark(_ text: String) {
+        step("★ " + text)
+        flush()
     }
 
     private static func append(_ text: String) {
@@ -74,6 +90,7 @@ enum CrashLog {
         if pendingLines.count > maxPendingLines {
             pendingLines.removeFirst(pendingLines.count - maxPendingLines)
         }
+        let shouldFlushNow = !flushScheduled || pendingLines.count >= flushThreshold
         let shouldSchedule = !flushScheduled
         flushScheduled = true
         lock.unlock()
@@ -82,6 +99,10 @@ enum CrashLog {
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + flushDelay) {
                 flush()
             }
+        }
+        // 队列积到阈值就自己落一次：崩溃时最多丢掉十几行，不会把整段现场吞掉。
+        if shouldFlushNow && !shouldSchedule {
+            flush()
         }
     }
 

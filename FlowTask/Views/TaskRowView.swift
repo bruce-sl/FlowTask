@@ -109,8 +109,56 @@ struct TaskRowView: View {
 
     // MARK: - 副标题
 
+    /// 截止时间一行要用的三样东西（文案 / 颜色 / 是否过期），**一次算好**。
+    ///
+    /// 以前正文里分别调 `due.friendlyDescription`、`dueColor(due)`，颜色里又各调
+    /// `isOverdue` / `isToday`：同一行每帧要跑四五次日历运算，一屏十来行、
+    /// 一次滑动就是每秒几千次。合成一次之后，这几个判断共用同一份年月日。
+    private struct DueMeta {
+        let text: String
+        let color: Color
+    }
+
+    private func dueMeta(_ date: Date) -> DueMeta {
+        let calendar = Calendar.current
+        let parts = calendar.dateComponents([.hour, .minute, .second, .year, .month, .day], from: date)
+        let isDateOnly = (parts.hour ?? 0) == 0 && (parts.minute ?? 0) == 0 && (parts.second ?? 0) == 0
+        let time = isDateOnly ? "" : " \(date.chineseTime)"
+
+        // 和「今天 0 点」差几天：跨月、跨年、夏令时都由日历负责，别自己除 86400。
+        let startSelf = calendar.startOfDay(for: date)
+        let startNow = calendar.startOfDay(for: Date())
+        let delta = calendar.dateComponents([.day], from: startNow, to: startSelf).day ?? 0
+
+        let text: String
+        switch delta {
+        case 0: text = "今天\(time)"
+        case 1: text = "明天\(time)"
+        default:
+            let sameYear = parts.year == calendar.component(.year, from: startNow)
+            text = sameYear
+                ? "\(date.chineseShortMonthDay)\(time)"
+                : "\(date.chineseYearMonthDay)\(time)"
+        }
+
+        let color: Color
+        if task.isCompleted {
+            color = .secondary
+        } else if date < Date() {
+            color = .red
+        } else if delta == 0 {
+            color = .orange
+        } else {
+            color = .secondary
+        }
+        return DueMeta(text: text, color: color)
+    }
+
     private var subtitleRow: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        let due = task.dueDate
+        let meta = due.map { dueMeta($0) }
+
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
             HStack(spacing: 4) {
                 Circle()
                     .fill(sourceColor)
@@ -120,10 +168,10 @@ struct TaskRowView: View {
                     .lineLimit(1)
             }
 
-            if let due = task.dueDate {
-                Text(due.friendlyDescription)
+            if let meta {
+                Text(meta.text)
                     .font(.footnote.monospacedDigit())
-                    .foregroundStyle(dueColor(due))
+                    .foregroundStyle(meta.color)
                     .lineLimit(1)
             } else {
                 Text("未排期")
@@ -263,12 +311,5 @@ struct TaskRowView: View {
         if let hex = task.sourceColorHex, !hex.isEmpty { return Color(hex: hex) }
         if let list = task.list { return Color(hex: list.colorHex) }
         return task.priority == .high ? .red : Color.accentColor
-    }
-
-    private func dueColor(_ date: Date) -> Color {
-        if task.isCompleted { return .secondary }
-        if date.isOverdue { return .red }
-        if date.isToday { return .orange }
-        return .secondary
     }
 }

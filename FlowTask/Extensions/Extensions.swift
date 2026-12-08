@@ -486,6 +486,19 @@ extension Int {
     }
 }
 
+// MARK: - 数组安全下标
+
+extension Array {
+    /// 越界时给 nil，不 trap。
+    ///
+    /// 这个工程里到处是「按下标取一格」的地方（日历 42 格、星期表、颜色表），
+    /// 一旦某次数据比预期短一格，`array[i]` 就是 SIGTRAP —— 真机上表现为「闪退」，
+    /// 而且没有任何线索。凡是「下标来自计算而不是来自 `indices`」的地方都走这个。
+    subscript(safe index: Int) -> Element? {
+        indices.contains(index) ? self[index] : nil
+    }
+}
+
 // MARK: - View
 
 extension View {

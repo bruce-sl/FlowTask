@@ -24,6 +24,9 @@ struct RootView: View {
 
     private var background: AppBackground { AppBackground.resolved(raw: backgroundRaw, scheme: colorScheme) }
 
+    /// 诊断日志里用的页签名，和下面 TabView 的顺序一一对应。
+    private static let tabNames = ["任务", "周视图", "日历", "纪念日", "设置"]
+
     var body: some View {
         TabView(selection: $selectedTab) {
             TasksHomeView()
@@ -46,6 +49,11 @@ struct RootView: View {
         .toolbarBackground(background.tabBar(for: colorScheme), for: .tabBar)
         .toolbarBackground(.visible, for: .tabBar)
         .background { AppBackgroundFill() }
+        // 页签切换留痕：崩溃日志里能看出「崩在哪个页面」。
+        // 以前没有这一步，配合下面各页的留痕，闪退现场就只有一条信号名，什么都定位不到。
+        .onChange(of: selectedTab) { tab in
+            CrashLog.step("页签 → \(Self.tabNames[safe: tab] ?? "\(tab)")")
+        }
         // 快捷创建面板弹出键盘时，底下的周视图等页面高度收缩、格子整体上移，
         // 这里让主界面忽略键盘安全区：键盘避让由 QuickCreatePanel 自己处理。
         .ignoresSafeArea(.keyboard)
@@ -55,7 +63,7 @@ struct RootView: View {
             // 而不是「开不了 App」，否则数据库会被反复换掉。
             StartupGuard.markInteractive()
             StartupGuard.phase(StartupGuard.Phase.firstFrame)
-            CrashLog.step("首屏：RootView.onAppear")
+            CrashLog.mark("首屏：RootView.onAppear")
             CrashLog.copyToDocuments()
 
             // 首帧之后再碰系统框架（通知中心 / EventKit / HealthKit）。
@@ -63,31 +71,38 @@ struct RootView: View {
             // 在免费 Apple ID 自签（缺 HealthKit 等 entitlement）的安装包上，那一步失败
             // 是不可捕获的 ObjC 异常，直接把进程带走 —— 就是「不管哪个版本打开都闪退」。
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                CrashLog.step("预热：通知中心")
+                // 每一步都落盘：启动阶段的崩溃是最难查的（连界面都进不去），
+                // 而这里一共就四步，几次 fsync 完全不影响手感。
+                CrashLog.mark("预热：通知中心")
                 notificationService.prepare()
-                CrashLog.step("预热：EventKit")
+                CrashLog.mark("预热：EventKit")
                 syncService.prepare()
-                CrashLog.step("预热：HealthKit")
+                CrashLog.mark("预热：HealthKit")
                 cycleHealth.prepare()
                 // 音库单例第一次被访问时要扫一遍自定义铃声目录。放在这里预热，
                 // 免得第一次点任务时那一下「轻震」顺带做一次目录枚举。
                 _ = SoundLibrary.shared
-                CrashLog.step("预热：完成")
+                CrashLog.mark("预热：完成")
             }
 
             // 数据准备（播种 / 纪念日提醒重排）也往后放：都要读库，
             // 和首帧抢主线程时会让「打开 App」变慢，数据多时还会触发启动看门狗。
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
-                CrashLog.step("启动：播种开始")
+                CrashLog.mark("启动：播种开始")
                 SeedData.seedIfNeeded(context: context)
-                CrashLog.step("启动：播种完成")
-                AnniversaryReminderService.rescheduleAll(context: context)
+                CrashLog.mark("启动：播种完成")
+                Perf.measure("启动：纪念日提醒重排") {
+                    AnniversaryReminderService.rescheduleAll(context: context)
+                }
                 // 每次启动重算一次提醒窗口。系统只保留 64 条待发本地通知，
                 // 排序规则若有过变化（或上次被别的设备改过），这里能自愈。
-                CrashLog.step("启动：重排提醒窗口")
-                notificationService.rescheduleWindow(context: context, force: true)
+                CrashLog.mark("启动：重排提醒窗口")
+                Perf.measure("启动：通知窗口重排") {
+                    notificationService.rescheduleWindow(context: context, force: true)
+                }
                 // 上一次进程没跑完：这次先停自动对账，把原因显示在经期页 / 设置里。
                 cycleHealth.pauseAutoSyncIfNeeded()
+                CrashLog.mark("启动：数据准备完成")
             }
 
             // 首次授权：几个系统弹窗排队问，任何一个失败都只影响自己的功能。
@@ -110,7 +125,7 @@ struct RootView: View {
             // 双向同步可能是「启动时自动补开」的（上次授权过、却从没手动开过开关），
             // 那种情况下这一轮不会收到通知，所以这里补一次首同步（再往后排一档）。
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-                CrashLog.step("启动：序列结束")
+                CrashLog.mark("启动：序列结束")
                 launchSettled = true
                 guard syncService.isEnabled, syncService.lastSyncDate == nil else { return }
                 syncService.syncIfNeeded(context: context)
@@ -136,9 +151,9 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: .flowTaskDataDidChange)) { _ in
             // 只推送本地改动，并且再缓一拍：创建面板的淡出动画是 0.18s，
             // EventKit 的 commit 同步阻塞主线程，必须等动画跑完再执行。
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                syncService.pushLocalChangesIfNeeded(context: context)
-            }
+            // 走 `schedulePush` 而不是直接调：一次交互会连发好几条变更通知，
+            // 合并成一次推送，省掉重复的 `commit: true`（同步写盘 + iCloud 回写）。
+            syncService.schedulePush(context: context)
         }
         .onReceive(NotificationCenter.default.publisher(for: .flowTaskTaskDidDelete)) { output in
             guard let ids = output.object as? DeletedTaskExternalIDs else { return }
