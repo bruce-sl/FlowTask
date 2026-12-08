@@ -18,8 +18,15 @@ concurrency:
 
 jobs:
   build:
-    name: Build with Xcode 26
-    runs-on: macos-26
+    name: Build with Xcode 26 (${{ matrix.os }})
+    # 和未签名 IPA 一样跑双镜像：2026-12-08 那次 macos-26（arm64）排队 15 分钟
+    # 没拿到机器、整 job 被取消，同一时刻 macos-26-intel 3 分钟就出包了。
+    # `fail-fast: false` 保证一边被取消时另一边不受影响。
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-26-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
 
     steps:
@@ -73,7 +80,7 @@ jobs:
       - name: Upload simulator app
         uses: actions/upload-artifact@v7
         with:
-          name: FlowTask-${{ env.APP_VERSION }}-Simulator
+          name: FlowTask-${{ env.APP_VERSION }}-Simulator-${{ matrix.os }}
           path: build/DerivedData/Build/Products/Release-iphonesimulator/FlowTask.app
           if-no-files-found: error
           retention-days: 14
