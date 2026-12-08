@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>zh_CN</string>
+	<key>CFBundleDisplayName</key>
+	<string>FlowTask</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>FlowTask</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>NSCalendarsUsageDescription</key>
+	<string>FlowTask 需要将日程同步到系统日历。</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>FlowTask 需要日历权限以实现任务日程双向同步。</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>FlowTask 需要从相册里选一张图，用做 App 的页面底图。</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>FlowTask 需要将任务同步到提醒事项。</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>FlowTask 需要提醒事项权限以实现任务双向同步。</string>
+	<key>NSAlarmKitUsageDescription</key>
+	<string>FlowTask 会在紧急任务到期时安排全屏闹钟提醒。</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>FlowTask 读取「健康」里的经期记录，用来在日历和经期页面里显示你的周期。</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>FlowTask 把你在 App 里记录的经期写回「健康」，让系统经期跟踪的数据保持完整。</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>FlowTask 需要在到达或离开指定位置时提醒你，与系统提醒事项的位置提醒一致。</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>FlowTask 会根据你输入的位置设置到达或离开提醒。</string>
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<key>UILaunchScreen</key>
+	<dict/>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+</dict>
+</plist>

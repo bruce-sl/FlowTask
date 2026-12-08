@@ -1,0 +1,149 @@
+name: iOS Release (Signed IPA)
+
+# 可选：用你自己的 Apple Developer 证书与描述文件打包真机可安装的 IPA。
+# 仅手动触发（Actions -> iOS Release (Signed IPA) -> Run workflow）。
+#
+# 需要在仓库 Settings -> Secrets and variables -> Actions 中配置：
+#   IOS_CERTIFICATE_P12            开发者证书 .p12 文件的 base64 文本
+#                                  生成方式：base64 -i cert.p12 | tr -d '\n'
+#   IOS_CERTIFICATE_PASSWORD       该 .p12 的导入密码
+#   IOS_PROVISIONING_PROFILE       描述文件 .mobileprovision 的 base64 文本
+#   IOS_PROVISIONING_PROFILE_NAME  描述文件名称（不必带扩展名）
+#   IOS_TEAM_ID                    Apple Developer Team ID
+#   IOS_SIGNING_IDENTITY           签名身份全名，例如
+#                                  "Apple Development: Your Name (ABCDE12345)"
+#
+# 可选变量：
+#   IOS_EXPORT_METHOD              导出方式，development / ad-hoc / app-store
+#                                  默认 development
+#
+# 描述文件的 Bundle ID 必须是 com.flowtask.app，且包含当前设备（development/ad-hoc）。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Archive and export IPA
+    runs-on: macos-26
+    timeout-minutes: 40
+
+    env:
+      TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+      PROFILE_NAME: ${{ secrets.IOS_PROVISIONING_PROFILE_NAME }}
+      SIGNING_IDENTITY: ${{ secrets.IOS_SIGNING_IDENTITY }}
+      EXPORT_METHOD: ${{ vars.IOS_EXPORT_METHOD || 'development' }}
+      KEYCHAIN_PASSWORD: flowtask-ci-keychain
+
+    steps:
+      - name: Check required secrets
+        run: |
+          missing=0
+          for name in TEAM_ID PROFILE_NAME SIGNING_IDENTITY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing required secret for $name"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Select Xcode 26
+        run: |
+          XCODE_APP=""
+          for candidate in /Applications/Xcode_26*.app /Applications/Xcode.app; do
+            if [ -d "$candidate" ]; then
+              XCODE_APP="$candidate"
+            fi
+          done
+          if [ -z "$XCODE_APP" ]; then
+            echo "::error::No Xcode installation found on this runner"
+            exit 1
+          fi
+          sudo xcode-select -s "$XCODE_APP"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Import signing certificate
+        env:
+          CERT_BASE64: ${{ secrets.IOS_CERTIFICATE_P12 }}
+          CERT_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE }}
+        run: |
+          if [ -z "$CERT_BASE64" ] || [ -z "$PROFILE_BASE64" ]; then
+            echo "::error::IOS_CERTIFICATE_P12 and IOS_PROVISIONING_PROFILE are required"
+            exit 1
+          fi
+          security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          printf '%s' "$CERT_BASE64" | base64 --decode > signing.p12
+          security import signing.p12 -k build.keychain -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" build.keychain
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          printf '%s' "$PROFILE_BASE64" | base64 --decode > "$HOME/Library/MobileDevice/Provisioning Profiles/FlowTask.mobileprovision"
+          security find-identity -v -p codesigning build.keychain
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Archive app
+        run: |
+          xcodebuild \
+            -project FlowTask.xcodeproj \
+            -scheme FlowTask \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/FlowTask.xcarchive \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
+            CODE_SIGN_IDENTITY="$SIGNING_IDENTITY" \
+            archive
+
+      - name: Export IPA
+        run: |
+          mkdir -p build/export
+          cat > build/ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>${EXPORT_METHOD}</string>
+            <key>teamID</key>
+            <string>${TEAM_ID}</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>compileBitcode</key>
+            <false/>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>com.flowtask.app</key>
+              <string>${PROFILE_NAME}</string>
+            </dict>
+          </dict>
+          </plist>
+          EOF
+          xcodebuild -exportArchive \
+            -archivePath build/FlowTask.xcarchive \
+            -exportPath build/export \
+            -exportOptionsPlist build/ExportOptions.plist
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: FlowTask-IPA
+          path: build/export/*.ipa
+          if-no-files-found: error
+          retention-days: 14

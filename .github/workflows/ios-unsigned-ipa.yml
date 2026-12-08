@@ -1,0 +1,97 @@
+name: iOS Unsigned IPA (for AltStore / SideStore)
+
+# 产出未签名的真机 IPA，供个人用免费 Apple ID 在 AltStore / SideStore 中自签安装。
+# 不需要 Apple Developer 账号；每次 push / PR 或手动触发都会运行。
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-unsigned-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build unsigned device IPA (${{ matrix.os }})
+    # 两个镜像并行跑，谁先拿到机器谁出产物：
+    # 2026-12-07 下午 macos-26（arm64）持续排队 15 分钟、0 步骤被取消，
+    # 同一时间 macos-26-intel（x64，同样带 Xcode 26.6）还有容量。
+    # `fail-fast: false` 保证一边排队被取消时另一边不受影响。
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      # 版本号从 project.yml 读（唯一来源），产物文件名里带上它：
+      # 下载下来直接就是 FlowTask-1.66-unsigned.ipa，多版并存也不会混。
+      - name: Read app version
+        run: |
+          VERSION=$(sed -n 's/.*MARKETING_VERSION: "\(.*\)"/\1/p' project.yml | head -1)
+          if [ -z "$VERSION" ]; then
+            echo "::error::project.yml 里找不到 MARKETING_VERSION"
+            exit 1
+          fi
+          echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "App version: $VERSION"
+
+      - name: Select Xcode 26
+        run: |
+          XCODE_APP=""
+          for candidate in /Applications/Xcode_26*.app /Applications/Xcode.app; do
+            if [ -d "$candidate" ]; then
+              XCODE_APP="$candidate"
+            fi
+          done
+          if [ -z "$XCODE_APP" ]; then
+            echo "::error::No Xcode installation found on this runner"
+            exit 1
+          fi
+          sudo xcode-select -s "$XCODE_APP"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Archive without signing
+        run: |
+          xcodebuild \
+            -project FlowTask.xcodeproj \
+            -scheme FlowTask \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/FlowTask.xcarchive \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            archive
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p build/ipa/Payload
+          cp -R build/FlowTask.xcarchive/Products/Applications/FlowTask.app build/ipa/Payload/
+          cd build/ipa
+          zip -q -r "../FlowTask-${APP_VERSION}-unsigned.ipa" Payload
+          ls -lh "../FlowTask-${APP_VERSION}-unsigned.ipa"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: FlowTask-${{ env.APP_VERSION }}-unsigned-IPA-${{ matrix.os }}
+          path: build/FlowTask-${{ env.APP_VERSION }}-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30

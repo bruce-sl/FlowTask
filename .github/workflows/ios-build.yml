@@ -1,0 +1,79 @@
+name: iOS Build (Simulator)
+
+# 在 GitHub 托管的 macOS 26 runner 上编译 FlowTask。
+# 每次 push / PR 自动触发，也可以在 Actions 页面手动运行。
+# 产物是无签名的模拟器 .app，用于验证编译是否通过。
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build with Xcode 26
+    runs-on: macos-26
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      # 和未签名 IPA 同一套：产物名里带版本号（取自 project.yml）。
+      - name: Read app version
+        run: |
+          VERSION=$(sed -n 's/.*MARKETING_VERSION: "\(.*\)"/\1/p' project.yml | head -1)
+          if [ -z "$VERSION" ]; then
+            echo "::error::project.yml 里找不到 MARKETING_VERSION"
+            exit 1
+          fi
+          echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "App version: $VERSION"
+
+      - name: Select Xcode 26
+        run: |
+          XCODE_APP=""
+          for candidate in /Applications/Xcode_26*.app /Applications/Xcode.app; do
+            if [ -d "$candidate" ]; then
+              XCODE_APP="$candidate"
+            fi
+          done
+          if [ -z "$XCODE_APP" ]; then
+            echo "::error::No Xcode installation found on this runner"
+            exit 1
+          fi
+          sudo xcode-select -s "$XCODE_APP"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build for iOS Simulator
+        run: |
+          xcodebuild \
+            -project FlowTask.xcodeproj \
+            -scheme FlowTask \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Upload simulator app
+        uses: actions/upload-artifact@v7
+        with:
+          name: FlowTask-${{ env.APP_VERSION }}-Simulator
+          path: build/DerivedData/Build/Products/Release-iphonesimulator/FlowTask.app
+          if-no-files-found: error
+          retention-days: 14

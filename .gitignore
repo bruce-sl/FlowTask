@@ -1,0 +1,17 @@
+.DS_Store
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+build/
+DerivedData/
+*.xcuserstate
+.workbuddy/
+
+# 迁移包 / 发布产物
+FlowTask-迁移包-*.zip
+*.ipa
+*.bundle
+.artifacts/
+.frames/
+
+# 远端同步用的临时快照（pull_remote.py 生成，不入库）
+.remote/
