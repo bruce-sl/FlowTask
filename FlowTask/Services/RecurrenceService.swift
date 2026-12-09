@@ -122,6 +122,7 @@ enum RecurrenceService {
         )
         UrgentAlarmService.cancel(for: next)
         LocationReminderService.cancel(for: next)
+        DeadModels.bury(next)
         context.delete(next)
         return identifiers
     }

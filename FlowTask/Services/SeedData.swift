@@ -135,7 +135,12 @@ enum SeedData {
         // 先把任务挪到保留的清单并落盘，再删清单：
         // TaskList.tasks 是 cascade 删除，顺序反了会把并过去的任务一起删掉。
         try? context.save()
-        duplicates.forEach { context.delete($0) }
+        // 清单是级联删除（连带它自己的任务），先登记再删，免得刷新窗口里被视图读到。
+        duplicates.forEach { list in
+            if let tasks = list.tasks { tasks.forEach { DeadModels.bury($0) } }
+            DeadModels.bury(list)
+            context.delete(list)
+        }
         try? context.save()
     }
 
@@ -158,6 +163,7 @@ enum SeedData {
         for task in tasks where demoTaskTitles.contains(task.title) {
             let key = normalized(task.list?.name ?? "") + "|" + task.title
             if seen.contains(key) {
+                DeadModels.bury(task)
                 context.delete(task)
                 didChange = true
             } else {

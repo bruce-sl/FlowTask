@@ -72,7 +72,10 @@ enum TaskFilter: Hashable, Identifiable {
         filtered(from: tasks).count
     }
 
-    private func filtered(from tasks: [TaskItem]) -> [TaskItem] {
+    private func filtered(from all: [TaskItem]) -> [TaskItem] {
+        // 已经删掉（但可能还在 @Query 上一份快照里）的先摘掉：
+        // 下面每个分支都会读 `isCompleted` / `dueDate`，读到已失效模型就是 SIGTRAP。
+        let tasks = all.excludingDead()
         let calendar = Calendar.current
         let now = Date()
         let startOfToday = calendar.startOfDay(for: now)

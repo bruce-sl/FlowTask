@@ -19,6 +19,19 @@ struct TaskRowView: View {
     var onSelectToggle: (() -> Void)? = nil
 
     var body: some View {
+        // 这条任务可能已经被删掉了（同步里镜像删除、日历页的删除动画、别处批量删除…）。
+        // 已经渲染出来的行在退场动画 / 列表刷新时还会被求值一次 body，
+        // 那时读 `task.title` 之类就是 SwiftData 的 `_assertionFailure` —— 直接 SIGTRAP。
+        // `isDead` 只比指针，不读任何属性，所以这个判断本身是安全的。
+        if DeadModels.isDead(task) {
+            EmptyView()
+        } else {
+            content
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
         let meta = metadata
         if selectMode {
             // 多选：整行点击只切换选中，不弹菜单、不进详情。

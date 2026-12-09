@@ -101,7 +101,9 @@ struct WeekGridView: View {
 
     private func buildGroups() -> [String: [TaskItem]] {
         var result: [String: [TaskItem]] = [:]
-        for task in tasks {
+        // 已删除的（刚勾完回收了「下一次」、同步镜像删除）不能读 `dueDate`，
+        // 详见 `DeadModels`；正常情况这本账是空的，走快路径零开销。
+        for task in tasks.excludingDead() {
             guard let due = task.dueDate else { continue }
             result[dayKey(due), default: []].append(task)
         }
@@ -121,7 +123,8 @@ struct WeekGridView: View {
     ///
     /// 以前把标题、完成状态、优先级、清单色都算了进来，于是勾一下、改个字都要
     /// 重算整个字典并让所有分页失效；而且这份指纹是每帧求值的，任务多时本身就是开销。
-    private static func signature(of tasks: [TaskItem]) -> Int {
+    private static func signature(of all: [TaskItem]) -> Int {
+        let tasks = all.excludingDead()
         var hasher = Hasher()
         hasher.combine(tasks.count)
         for task in tasks {

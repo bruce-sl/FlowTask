@@ -132,6 +132,10 @@ enum TaskActions {
         // 只做「标记删除 + 落盘」：这两句必须在调用方的 `withAnimation` 事务里同步跑完，
         // `@Query` 才会当帧少一条，行收起 / 下面的行上移才有动画可看。
         // 单行删除的本地写入只有几毫秒，不是卡顿来源。
+        //
+        // `bury` 先于 delete：删掉之后到 `@Query` 刷新之间还有几毫秒，视图可能再算一次 body，
+        // 那时读到这条被删的模型就会 `_assertionFailure`（SIGTRAP）。
+        DeadModels.bury(task)
         context.delete(task)
         try? context.save()
 

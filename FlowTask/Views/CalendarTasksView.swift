@@ -58,17 +58,6 @@ enum CalendarTodayPalette: String, CaseIterable, Identifiable {
 
     // MARK: 色值
 
-    private var lightRing: String {
-        switch self {
-        case .lilac: return "#B08CFF"
-        case .blue: return "#4F6EF7"
-        case .mint: return "#27AE7F"
-        case .peach: return "#EE7C4B"
-        case .amber: return "#DE8E12"
-        case .sky: return "#2E9BE0"
-        }
-    }
-
     private var lightText: String {
         switch self {
         case .lilac: return "#9468F5"
@@ -103,8 +92,13 @@ enum CalendarTodayPalette: String, CaseIterable, Identifiable {
     }
 
     /// 今日环的颜色。
+    ///
+    /// 浅色外观下和右下角「新建任务」圆钮**同一个色值**（`lightText`）：
+    /// 以前环用淡一档的 `#B08CFF`、按钮用深一档的 `#9468F5`，
+    /// 圆钮是实心的所以看着更重，两个紫色摆在同一屏里明显不是一套（1.80 反馈）。
+    /// 深色外观两档本来就相同，无需处理。
     func ring(for scheme: ColorScheme) -> Color {
-        Color(hex: scheme == .dark ? darkRing : lightRing)
+        Color(hex: scheme == .dark ? darkRing : lightText)
     }
 
     /// 今日数字（以及今日那格农历）的颜色，比环深一档才读得清。
@@ -451,6 +445,9 @@ struct CalendarTasksView: View {
         let start = range.start
         let end = range.end
         return tasks.filter { task in
+            // 已删除的（同步里被镜像删掉、或刚在别处删掉）先跳过，而且**这一行不许读它的属性**：
+            // SwiftData 对已失效模型取属性是 `_assertionFailure`，直接带走进程。
+            guard !DeadModels.isDead(task) else { return false }
             guard let due = task.dueDate else { return false }
             return due >= start && due < end
         }
@@ -469,6 +466,8 @@ struct CalendarTasksView: View {
     @State private var deletingTaskIDs: Set<UUID> = []
 
     private func deleteWithAnimation(_ task: TaskItem) {
+        // 已经在删（或已经被同步删掉）的直接略过：这条判断必须在读任何属性之前。
+        guard !DeadModels.isDead(task) else { return }
         let uuid = task.uuid
         guard !deletingTaskIDs.contains(uuid) else { return }
         CrashLog.step("日历：删除任务 \(task.title.prefix(20))")
@@ -478,13 +477,17 @@ struct CalendarTasksView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) {
             // 退场动画播完再动库：SwiftData 的 delete + save 是同步跑主线程的，
             // 和动画抢同一帧会把「行滑走」那一帧整帧吞掉。
-            withAnimation(.easeInOut(duration: 0.18)) {
-                TaskActions.delete(
-                    task,
-                    context: context,
-                    notificationService: notificationService
-                )
-            }
+            //
+            // 这里**不能**再包一层 `withAnimation`：行早就从列表里摘掉了，开事务只会让
+            // SwiftUI 在「模型已删、@Query 还没刷新」的那几毫秒里重算一次 body ——
+            // 那正是 SIGTRAP（SwiftData `_assertionFailure`）的来源。
+            TaskActions.delete(
+                task,
+                context: context,
+                notificationService: notificationService
+            )
+            // `TaskActions.delete` 已经把它登记进 `DeadModels`，行不会再回来；
+            // 这里摘掉 uuid 只是别让集合越攒越多。
             deletingTaskIDs.remove(uuid)
         }
     }
@@ -1149,7 +1152,8 @@ struct CalendarTasksView: View {
                 if day.isToday {
                     Circle()
                         .strokeBorder(
-                            day.isCycleDay ? Color.primary.opacity(0.9) : todayPalette.ring(for: colorScheme),
+                            // 经期日又正好是今天：白色环（黑环压在粉盘上很脏，见月历格子同一处注释）。
+                            day.isCycleDay ? Color.white.opacity(0.95) : todayPalette.ring(for: colorScheme),
                             lineWidth: 1.3
                         )
                         .frame(width: 26, height: 26)
@@ -1218,7 +1222,9 @@ struct CalendarTasksView: View {
     }
 
     private func reloadSystemEvents() {
-        let mirrored = Set(tasks.compactMap { $0.calendarEventIdentifier })
+        // `excludingDead()`：读 `calendarEventIdentifier` 之前先把已删的摘掉，
+        // 详见 `DeadModels`（对已失效模型取属性会直接 trap）。
+        let mirrored = Set(tasks.excludingDead().compactMap { $0.calendarEventIdentifier })
         let start = Perf.begin()
         systemEventRows = syncService.systemEvents(on: selectedDate)
             .filter { !mirrored.contains($0.eventIdentifier) }
@@ -1587,12 +1593,13 @@ private struct CalendarDayCell: View {
 
                 // ⑤ 今天：和经期圆盘同一圆心的环，把数字和农历一起框住。
                 //    颜色跟着「日历设置 → 今日环配色」走，浅色 / 深色外观各取对应那一档。
-                //    经期日保留文字主色描边：环紧贴着实心玫红盘，再叠一个彩色环几乎分不开，
-                //    中性色（浅色外观是黑）才把这个环从粉盘上「拎」出来。
+                //    经期日又正好是今天时用**白色**：环贴在实心玫红盘的外沿，
+                //    以前用文字主色（浅色外观是黑）在粉盘上压一圈黑边，很脏；
+                //    白环和粉盘、和白字是一套，反而把「今天」框得更清楚。
                 if model.isToday {
                     Circle()
                         .strokeBorder(
-                            model.isCycleDay ? Color.primary.opacity(0.9) : todayRingColor,
+                            model.isCycleDay ? Color.white.opacity(0.95) : todayRingColor,
                             lineWidth: 1.6
                         )
                         .frame(width: ringSize, height: ringSize)

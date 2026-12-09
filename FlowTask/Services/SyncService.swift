@@ -964,6 +964,9 @@ final class SyncService: ObservableObject {
         UrgentAlarmService.cancel(for: task)
         LocationReminderService.cancel(for: task)
         // 不广播删除通知：系统侧条目已经不存在，无需再反向删除一次。
+        // 先登记再删：`apply` 之后紧跟着 save + 视图刷新，中间那个窗口里
+        // 任何一次 body 求值读到这条都会 SIGTRAP（见 `DeadModels`）。
+        DeadModels.bury(task)
         context.delete(task)
     }
 

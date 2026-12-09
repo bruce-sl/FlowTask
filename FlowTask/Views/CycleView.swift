@@ -40,11 +40,14 @@ struct CycleDayCircle: View {
     var body: some View {
         ZStack {
             if isToday {
-                // 「今天」的外圈以前也用玫红：今天正好是经期日时，外圈和里面的玫红实心
-                // 融成一片，完全看不出哪一天是今天。改成文字主色（深色下白、浅色下黑），
-                // 和玫红形成明确对比，经期 / 预测 / 普通三种状态下都一眼可辨。
+                // 「今天」的外圈过去用文字主色（浅色外观是黑）：今天正好是经期日时，
+                // 黑边压在实心玫红盘上很脏，现在改成白色 —— 和盘里的白字、白日期一套。
+                // 几何尺寸一点没动，只换颜色，其它状态（预测 / 普通）保持原来的中性色。
                 Circle()
-                    .strokeBorder(Color.primary.opacity(0.88), lineWidth: 1.6)
+                    .strokeBorder(
+                        style == .logged ? Color.white.opacity(0.95) : Color.primary.opacity(0.88),
+                        lineWidth: 1.6
+                    )
                     .frame(width: size + 6, height: size + 6)
             }
 
