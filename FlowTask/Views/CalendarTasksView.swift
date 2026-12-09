@@ -53,8 +53,8 @@ enum CalendarTodayPalette: String, CaseIterable, Identifiable {
         }
     }
 
-    /// 设置页色卡上显示的那个代表色（浅色外观那一档）。
-    var swatch: Color { Color(hex: lightRing) }
+    /// 设置页色卡上显示的那个代表色（浅色外观那一档，和今日环 / 新建按钮同一档）。
+    var swatch: Color { Color(hex: lightText) }
 
     // MARK: 色值
 
