@@ -18,15 +18,11 @@ concurrency:
 
 jobs:
   build:
-    name: Build with Xcode 26 (${{ matrix.os }})
-    # 和未签名 IPA 一样跑双镜像：2026-12-08 那次 macos-26（arm64）排队 15 分钟
-    # 没拿到机器、整 job 被取消，同一时刻 macos-26-intel 3 分钟就出包了。
-    # `fail-fast: false` 保证一边被取消时另一边不受影响。
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-26, macos-26-intel]
-    runs-on: ${{ matrix.os }}
+    name: Build with Xcode 26
+    # 只用 intel 镜像：macos-26（arm64）连续几轮排队 15 分钟拿不到机器、整 job 被 cancelled，
+    # 而「矩阵里有一腿被取消」会让整个 run 标红 —— 产物明明已经出来了，日志却写着 failure。
+    # macos-26-intel 每次 3 分钟就出包（同样带 Xcode 26），单腿跑还能让 run 保持绿色。
+    runs-on: macos-26-intel
     timeout-minutes: 30
 
     steps:
@@ -80,7 +76,7 @@ jobs:
       - name: Upload simulator app
         uses: actions/upload-artifact@v7
         with:
-          name: FlowTask-${{ env.APP_VERSION }}-Simulator-${{ matrix.os }}
+          name: FlowTask-${{ env.APP_VERSION }}-Simulator
           path: build/DerivedData/Build/Products/Release-iphonesimulator/FlowTask.app
           if-no-files-found: error
           retention-days: 14

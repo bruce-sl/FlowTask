@@ -17,16 +17,12 @@ concurrency:
 
 jobs:
   build:
-    name: Build unsigned device IPA (${{ matrix.os }})
-    # 两个镜像并行跑，谁先拿到机器谁出产物：
-    # 2026-12-07 下午 macos-26（arm64）持续排队 15 分钟、0 步骤被取消，
-    # 同一时间 macos-26-intel（x64，同样带 Xcode 26.6）还有容量。
-    # `fail-fast: false` 保证一边排队被取消时另一边不受影响。
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-26, macos-26-intel]
-    runs-on: ${{ matrix.os }}
+    name: Build unsigned device IPA
+    # 只用 intel 镜像：macos-26（arm64）连续几轮排队 15 分钟拿不到机器、整 job 被 cancelled，
+    # 而「矩阵里有一腿被取消」会让整个 run 标红（产物其实已经出来了）。
+    # macos-26-intel 每次 3 分钟出包，同样带 Xcode 26.6。
+    # 2026-12-07 ~ 12-09 的事实：arm64 一次都没轮到，intel 每次都有容量。
+    runs-on: macos-26-intel
     timeout-minutes: 30
 
     steps:
@@ -91,7 +87,7 @@ jobs:
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v7
         with:
-          name: FlowTask-${{ env.APP_VERSION }}-unsigned-IPA-${{ matrix.os }}
+          name: FlowTask-${{ env.APP_VERSION }}-unsigned-IPA
           path: build/FlowTask-${{ env.APP_VERSION }}-unsigned.ipa
           if-no-files-found: error
           retention-days: 30
