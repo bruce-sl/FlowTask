@@ -9,6 +9,8 @@ import SwiftData
 /// 左上角一个按钮把清单列表弹出来，选完立刻换。
 struct TasksHomeView: View {
     @Environment(\.modelContext) private var context
+    @Environment(\.scenePhase) private var scenePhase
+    @EnvironmentObject private var syncService: SyncService
     @Query(sort: \TaskList.sortOrder) private var lists: [TaskList]
     @Query private var allTasks: [TaskItem]
     @EnvironmentObject private var batchSelection: BatchSelectionCoordinator
@@ -17,6 +19,12 @@ struct TasksHomeView: View {
     @State private var searchText = ""
     @State private var showingNewList = false
     @State private var showingListManager = false
+    /// iOS「提醒事项」里的系统清单（含共享清单）。
+    ///
+    /// 缓存成 `@State` 而不是每次在菜单里现查：菜单内容会被 SwiftUI 反复求值，
+    /// 每次都同步走一遍 EventKit 就是白占主线程（打开菜单的那一刻正是要快的时候）。
+    /// 进页面、回到前台、同步导入了新任务时各刷一次。
+    @State private var reminderLists: [ExternalCalendarOption] = []
 
     private let smartFilters: [TaskFilter] = [.today, .urgent, .upcoming, .inbox, .all, .flagged, .completed]
 
@@ -55,9 +63,31 @@ struct TasksHomeView: View {
         .overlay(alignment: .bottomTrailing) {
             // 多选时底部换成批量操作栏，悬浮加号让位，避免和操作栏叠在一起。
             if !batchSelection.isActive {
-                QuickTaskLauncher(initialDate: nil)
+                // 正在看某个系统清单时，「+」建出来的任务默认就写回这个清单。
+                QuickTaskLauncher(initialDate: nil, initialList: currentReminderList)
             }
         }
+        .task { reloadReminderLists() }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active { reloadReminderLists() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .flowTaskExternalTasksImported)) { _ in
+            reloadReminderLists()
+        }
+    }
+
+    /// 系统清单只在「完整访问」授权后读得到：没授权时是空数组，菜单里就不出这一节。
+    /// 权限状态由 `reminderListOptions()` 直接问系统，不依赖首帧之前刷新的缓存值。
+    private func reloadReminderLists() {
+        let options = syncService.reminderListOptions()
+        if options != reminderLists { reminderLists = options }
+    }
+
+    /// 当前正在看的系统清单（用来给「+」指定默认写入位置）。
+    private var currentReminderList: ExternalCalendarOption? {
+        guard case .reminderList(let identifier, let name) = selection else { return nil }
+        return reminderLists.first { ($0.identifier ?? "") == identifier }
+            ?? ExternalCalendarOption(title: name, colorHex: "", identifier: identifier.isEmpty ? nil : identifier)
     }
 
     // MARK: 清单切换
@@ -97,6 +127,24 @@ struct TasksHomeView: View {
                 }
             }
 
+            // 系统「提醒事项」的清单：共享清单里别人建的任务、在提醒事项里改过归属的任务，
+            // 都能从这里按清单看。点进去是只读视图（不改归属）。
+            if !reminderLists.isEmpty {
+                Section("提醒事项清单") {
+                    ForEach(reminderLists) { option in
+                        Button {
+                            selection = reminderFilter(option)
+                        } label: {
+                            Label {
+                                Text("\(option.title)   \(count(for: reminderFilter(option)))")
+                            } icon: {
+                                Image(systemName: "checklist")
+                            }
+                        }
+                    }
+                }
+            }
+
             Section {
                 Button {
                     showingNewList = true
@@ -122,6 +170,11 @@ struct TasksHomeView: View {
             return list.name
         }
         return selection.title
+    }
+
+    /// 系统清单 → 筛选条件。标识为空（极老的清单）时退回名字匹配。
+    private func reminderFilter(_ option: ExternalCalendarOption) -> TaskFilter {
+        .reminderList(identifier: option.identifier ?? "", name: option.title)
     }
 
     private func count(for filter: TaskFilter) -> Int {

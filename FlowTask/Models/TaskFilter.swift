@@ -11,6 +11,13 @@ enum TaskFilter: Hashable, Identifiable {
     case completed
     case flagged
     case list(UUID)
+    /// iOS「提醒事项」里的某个系统清单（共享清单也算一个）。
+    ///
+    /// 任务本来就会同步到系统清单，但以前在 App 里看不到「按系统清单分」这一层：
+    /// 共享清单里别人建的任务、用户自己在提醒事项里挪过清单的任务，全都混在智能清单里。
+    /// 现在左上角菜单直接把系统的清单列出来，点进去只看这个清单里的任务（只读视图，
+    /// 不改归属，也不会因为切清单而把任务搬走）。
+    case reminderList(identifier: String, name: String)
 
     var id: String {
         switch self {
@@ -22,6 +29,7 @@ enum TaskFilter: Hashable, Identifiable {
         case .completed: return "completed"
         case .flagged: return "flagged"
         case .list(let uuid): return "list-\(uuid.uuidString)"
+        case .reminderList(let identifier, let name): return "reminder-\(identifier.isEmpty ? name : identifier)"
         }
     }
 
@@ -35,6 +43,7 @@ enum TaskFilter: Hashable, Identifiable {
         case .completed: return "已完成"
         case .flagged: return "已标记"
         case .list: return "清单"
+        case .reminderList(_, let name): return name
         }
     }
 
@@ -48,6 +57,7 @@ enum TaskFilter: Hashable, Identifiable {
         case .completed: return "checkmark.circle"
         case .flagged: return "flag.fill"
         case .list: return "list.bullet"
+        case .reminderList: return "checklist"
         }
     }
 
@@ -61,6 +71,7 @@ enum TaskFilter: Hashable, Identifiable {
         case .completed: return .green
         case .flagged: return .red
         case .list: return .blue
+        case .reminderList: return .pink
         }
     }
 
@@ -105,6 +116,16 @@ enum TaskFilter: Hashable, Identifiable {
             return tasks.filter { $0.isFlagged }
         case .list(let id):
             return tasks.filter { !$0.isCompleted && $0.list?.uuid == id }
+        case .reminderList(let identifier, let name):
+            // 优先按 `calendarIdentifier` 精确命中（共享清单 / 同名清单必需）；
+            // 老数据只记了名字，标识为空时退回按名字匹配。
+            return tasks.filter { task in
+                guard !task.isCompleted else { return false }
+                if let source = task.sourceListIdentifier, !identifier.isEmpty {
+                    return source == identifier
+                }
+                return task.sourceListName == name
+            }
         }
     }
 

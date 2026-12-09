@@ -631,6 +631,10 @@ struct CalendarSettingsView: View {
     @AppStorage(CalendarWeekStart.storageKey) private var mondayFirst = false
     @AppStorage(CalendarDaySize.storageKey) private var daySizeIndex = 1
     @AppStorage(CalendarTodayPalette.storageKey) private var todayPaletteRaw = CalendarTodayPalette.lilac.rawValue
+    /// 经期日又正好是今天时，「今天」那个环要不要换一套单独的颜色。
+    /// 关掉 = 跟随上面选的那六套今日环配色；打开 = 用下面选的白色 / 深粉 / 浅灰。
+    @AppStorage(CycleTodayRingStyle.enabledKey) private var separateCycleRing = true
+    @AppStorage(CycleTodayRingStyle.styleKey) private var cycleRingStyleRaw = CycleTodayRingStyle.fallback.rawValue
     // 日历页下半部分两个模块的显隐与顺序（和日历页共用同一份存储键）。
     @AppStorage(CalendarModule.orderKey) private var moduleOrderRaw = CalendarModule.defaultOrder
     @AppStorage(CalendarModule.showsAnniversaryKey) private var showsAnniversaryModule = true
@@ -657,6 +661,11 @@ struct CalendarSettingsView: View {
 
     private var todayPalette: CalendarTodayPalette {
         CalendarTodayPalette(rawValue: todayPaletteRaw) ?? .lilac
+    }
+
+    /// 经期日遇上今天时选中的那套单独环色（存坏了就回默认深粉）。
+    private var cycleRingStyle: CycleTodayRingStyle {
+        CycleTodayRingStyle(rawValue: cycleRingStyleRaw) ?? .fallback
     }
 
     var body: some View {
@@ -728,7 +737,77 @@ struct CalendarSettingsView: View {
             } header: {
                 Text("今日环配色")
             } footer: {
-                Text("月历和吸顶周条上「今天」那个空心环与数字的颜色。浅色、深色外观各有一套色值，跟随系统自动切换。")
+                Text("月历和吸顶周条上「今天」那个空心环与数字的颜色。浅色、深色外观各有一套色值，跟随系统自动切换。经期跟踪页的今日环也用这一套。")
+            }
+
+            Section {
+                Toggle(isOn: $separateCycleRing) {
+                    Label("经期日遇上今天时用单独颜色", systemImage: "circle.dashed")
+                }
+
+                if separateCycleRing {
+                    // 三选一：每格画的是「玫红实心盘 + 外面那个环」的真实样子，
+                    // 直接看环压在粉盘上够不够分得开，不用回日历里试。
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 10) {
+                        ForEach(CycleTodayRingStyle.allCases) { style in
+                            Button {
+                                cycleRingStyleRaw = style.rawValue
+                            } label: {
+                                VStack(spacing: 6) {
+                                    ZStack {
+                                        Circle()
+                                            .fill(CyclePalette.rose)
+                                            .frame(width: 26, height: 26)
+                                        Circle()
+                                            .strokeBorder(style.color(for: colorScheme), lineWidth: 1.8)
+                                            .frame(width: 34, height: 34)
+                                    }
+                                    .frame(width: 38, height: 38)
+                                    Text(style.title)
+                                        .font(.caption)
+                                        .foregroundStyle(.primary)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 8)
+                                .background {
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(Color.primary.opacity(0.05))
+                                }
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(
+                                            style == cycleRingStyle ? Color.primary.opacity(0.55) : Color.clear,
+                                            lineWidth: 1.4
+                                        )
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("经期日今日环：\(style.title)")
+                            .accessibilityAddTraits(style == cycleRingStyle ? [.isSelected] : [])
+                        }
+                    }
+                    .padding(.vertical, 4)
+                } else {
+                    // 关掉单独颜色时，把「跟随」的样子直接画出来：当前配色的环压在粉盘上。
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Circle()
+                                .fill(CyclePalette.rose)
+                                .frame(width: 26, height: 26)
+                            Circle()
+                                .strokeBorder(todayPalette.ring(for: colorScheme), lineWidth: 1.8)
+                                .frame(width: 34, height: 34)
+                        }
+                        .frame(width: 38, height: 38)
+                        Text("跟随今日环配色：\(todayPalette.title)")
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 2)
+                }
+            } header: {
+                Text("经期日遇上今天")
+            } footer: {
+                Text("关掉就沿用上面那六套今日环配色；打开可以单独指定——白色干净、深粉色和经期粉分得最开、浅灰色最不抢眼。这一项同时作用于日历月历、吸顶周条和经期跟踪页。")
             }
 
             Section {

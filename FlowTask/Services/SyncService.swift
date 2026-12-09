@@ -191,7 +191,21 @@ final class SyncService: ObservableObject {
             guard calendarGranted else { return [] }
             calendars = store.calendars(for: .event)
         }
-        return calendars
+        return Self.options(from: calendars)
+    }
+
+    /// 任务页左上角「提醒事项清单」那一节用的清单列表。
+    ///
+    /// 和 `availableLists` 只差一处：不看 `remindersGranted` 这个缓存值。
+    /// 它是 `prepare()` 之后才刷新的，首帧就打开菜单时会误判成「没授权」、
+    /// 这一节整个不出现。这里直接问系统要当前权限（只是两个枚举值的读取）。
+    func reminderListOptions() -> [ExternalCalendarOption] {
+        guard isGranted(EKEventStore.authorizationStatus(for: .reminder)) else { return [] }
+        return Self.options(from: store.calendars(for: .reminder))
+    }
+
+    private static func options(from calendars: [EKCalendar]) -> [ExternalCalendarOption] {
+        calendars
             .map {
                 ExternalCalendarOption(
                     title: $0.title,

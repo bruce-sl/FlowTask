@@ -17,8 +17,9 @@ enum CyclePalette {
 /// 月历里每天的圆圈：**日期数字画在圈里**。
 ///
 /// 实心玫红 + 白字 = 记为经期；虚线玫红圈 = 按平均周期预测的经期；
-/// 细圈 = 普通日期。「今天」在圈外再套一圈**粉色空心圆框**，
-/// 和「这天是不是经期」区分开：取消掉的日子也照样有今天那一圈。
+/// 细圈 = 普通日期。「今天」在圈外再套一圈空心框，颜色**和日历页那个今日环完全同一套**
+/// （见 `CalendarTodayPalette`）：换配色两边一起换，不会出现「日历是紫、经期页是粉」。
+/// 和「这天是不是经期」也分得开：取消掉的日子照样有今天那一圈。
 /// 经期页和「记录月经」面板共用，两边样式完全一致。
 struct CycleDayCircle: View {
     enum Style {
@@ -31,8 +32,15 @@ struct CycleDayCircle: View {
     var size: CGFloat = 34
     /// 圈里的日期数字；图例那种纯样式预览传 nil。
     var number: Int?
-    /// 今天：圈外加一圈粉色空心框。
+    /// 今天：圈外加一圈空心框。
     var isToday: Bool = false
+
+    @Environment(\.colorScheme) private var colorScheme
+    /// 今日环配色：和日历页共用同一份设置，改完这边立刻跟着变。
+    @AppStorage(CalendarTodayPalette.storageKey) private var todayPaletteRaw = CalendarTodayPalette.lilac.rawValue
+    /// 经期日遇上今天时的单独环色（日历里「今天」那个环也用它，两边完全一致）。
+    @AppStorage(CycleTodayRingStyle.enabledKey) private var separateCycleRing = true
+    @AppStorage(CycleTodayRingStyle.styleKey) private var cycleRingStyleRaw = CycleTodayRingStyle.fallback.rawValue
 
     /// 给「今天」的外圈留的余量。
     static let todayInset: CGFloat = 8
@@ -40,14 +48,12 @@ struct CycleDayCircle: View {
     var body: some View {
         ZStack {
             if isToday {
-                // 「今天」的外圈过去用文字主色（浅色外观是黑）：今天正好是经期日时，
-                // 黑边压在实心玫红盘上很脏，现在改成白色 —— 和盘里的白字、白日期一套。
-                // 几何尺寸一点没动，只换颜色，其它状态（预测 / 普通）保持原来的中性色。
+                // 「今天」的外圈现在**和日历页同一个颜色**：跟随「日历设置 → 今日环配色」，
+                // 用户换一套配色，这一页跟着换（1.81 前的行为是固定粉色 / 白色，两边各调一套）。
+                // 今天正好是经期日时，按设置换成深粉（默认）—— 粉盘上再压一个浅粉环，
+                // 两个月度标记会糊成一个，深一档才分得开。
                 Circle()
-                    .strokeBorder(
-                        style == .logged ? Color.white.opacity(0.95) : Color.primary.opacity(0.88),
-                        lineWidth: 1.6
-                    )
+                    .strokeBorder(todayRingColor, lineWidth: 1.6)
                     .frame(width: size + 6, height: size + 6)
             }
 
@@ -82,9 +88,32 @@ struct CycleDayCircle: View {
     private var numberColor: Color {
         switch style {
         case .logged: return .white
-        case .predicted: return isToday ? CyclePalette.rose : Color.primary
-        case .normal: return isToday ? CyclePalette.rose : Color.primary
+        // 今天不再固定用经期粉：环已经跟着今日环配色走了，数字再用粉就又是「两个色系」。
+        // 预测 / 普通日的今天统一用今日数字色，和日历里今天那个数字一模一样。
+        case .predicted: return isToday ? todayTextColor : Color.primary
+        case .normal: return isToday ? todayTextColor : Color.primary
         }
+    }
+
+    private var todayPalette: CalendarTodayPalette {
+        CalendarTodayPalette(rawValue: todayPaletteRaw) ?? .lilac
+    }
+
+    /// 今日数字色：比环深一档，和日历页同一个取值。
+    private var todayTextColor: Color {
+        todayPalette.text(for: colorScheme)
+    }
+
+    /// 「今天」外圈的颜色。
+    ///
+    /// 普通日子 / 非经期：跟随「日历设置 → 今日环配色」。
+    /// 经期日又正好是今天：开了单独颜色就用深粉（默认）/ 白 / 浅灰，
+    /// 关掉就还是跟随今日环配色 —— 和日历月历格、吸顶周条同一套判断。
+    private var todayRingColor: Color {
+        guard style == .logged, separateCycleRing else {
+            return todayPalette.ring(for: colorScheme)
+        }
+        return (CycleTodayRingStyle(rawValue: cycleRingStyleRaw) ?? .fallback).color(for: colorScheme)
     }
 }
 

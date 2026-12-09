@@ -14,8 +14,8 @@ settings:
   ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIconPeach AppIconLilac AppIconCream AppIconMint AppIconMist AppIconStarry AppIconHoney AppIconSky AppIconBlushAntler AppIconPeachAntler AppIconLilacAntler AppIconCreamAntler AppIconMintAntler AppIconMistAntler AppIconStarryAntler AppIconHoneyAntler AppIconSkyAntler AppIconRetroPink AppIconRetroViolet AppIconRetroBlue AppIconRetroTeal"
   # 版本号规则：每迭代一版 MARKETING_VERSION +0.01（1.01 → 1.02 …），
   # CURRENT_PROJECT_VERSION 同步加 1。Info.plist 通过 $(...) 引用，只改这一处即可。
-  MARKETING_VERSION: "1.80"
-  CURRENT_PROJECT_VERSION: "180"
+  MARKETING_VERSION: "1.81"
+  CURRENT_PROJECT_VERSION: "181"
 targets:
   FlowTask:
     type: application

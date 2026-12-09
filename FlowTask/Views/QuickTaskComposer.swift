@@ -12,11 +12,14 @@ final class QuickCreateCoordinator: ObservableObject {
     /// 是否还挂在视图树上（动画跑完才卸载，避免 overlay transition 与键盘动画抢帧）
     @Published var isMounted = false
     @Published var date: Date? = nil
+    /// 打开面板时的默认写入清单（用户在任务页选了某个「提醒事项」系统清单时带上）。
+    @Published var externalList: ExternalCalendarOption? = nil
     /// 每次打开都换一个标识，强制面板用全新状态重建，杜绝上一次输入残留 / 重复创建。
     @Published var session = UUID()
 
-    func present(date: Date? = nil) {
+    func present(date: Date? = nil, list: ExternalCalendarOption? = nil) {
         self.date = date
+        self.externalList = list
         session = UUID()
         isMounted = true
         isPresented = true
@@ -202,7 +205,11 @@ struct QuickCreatePanel: View {
 
             // 面板做成整幅宽、顶部圆角、下沿直接落在键盘上（参考滴答清单的快捷窗口），
             // 所以这里不再留左右 / 底部边距。
-            QuickTaskComposer(initialDate: quickCreate.date, keyboard: keyboard) { close() }
+            QuickTaskComposer(
+                initialDate: quickCreate.date,
+                preferredList: quickCreate.externalList,
+                keyboard: keyboard
+            ) { close() }
                 .id(quickCreate.session)
                 .background {
                     // 量一次面板高度，退场按它算「刚好走出屏幕」的距离。
@@ -317,6 +324,8 @@ struct QuickTaskLauncher: View {
     @AppStorage(CalendarTodayPalette.storageKey) private var todayPaletteRaw = CalendarTodayPalette.lilac.rawValue
 
     let initialDate: Date?
+    /// 正在看的系统清单：打开面板时把「写入位置」默认指到它，建完就落在这个清单里。
+    var initialList: ExternalCalendarOption? = nil
 
     private var tint: Color {
         let palette = CalendarTodayPalette(rawValue: todayPaletteRaw) ?? .lilac
@@ -326,7 +335,7 @@ struct QuickTaskLauncher: View {
 
     var body: some View {
         Button {
-            quickCreate.present(date: initialDate)
+            quickCreate.present(date: initialDate, list: initialList)
         } label: {
             Image(systemName: "plus")
                 .font(.title2.weight(.semibold))
@@ -354,6 +363,8 @@ struct QuickTaskComposer: View {
     @Query(sort: \Tag.name) private var allTags: [Tag]
 
     let initialDate: Date?
+    /// 从任务页某个系统清单点「+」进来时，新任务默认写回这个清单。
+    var preferredList: ExternalCalendarOption? = nil
     /// 由外层面板持有：日期面板弹出时冻结面板位置，避免键盘收起把面板一起甩下去。
     @ObservedObject var keyboard: KeyboardHeight
     let onDismiss: () -> Void
@@ -667,7 +678,10 @@ struct QuickTaskComposer: View {
                 syncService.refreshPermissions()
                 target = .reminder
                 refreshListOptions()
-                selectedListTitle = syncService.defaultListTitle(for: .reminder)
+                // 从某个系统清单点「+」进来的，默认就写回那个清单（按标识精确找，
+                // 同名清单不会串）；否则还是走系统默认清单。
+                selectedListTitle = preferredListOption?.title
+                    ?? syncService.defaultListTitle(for: .reminder)
                     ?? listOptions.first?.title
                     ?? "FlowTask"
                 // 顺便把系统「提醒事项」里的 #标签 收一份，供「更多 → 标签」使用。
@@ -832,6 +846,18 @@ struct QuickTaskComposer: View {
     private var selectedListColor: Color {
         let hex = listOptions.first { $0.title == selectedListTitle }?.colorHex
         return Color(hex: hex ?? "#4F8DF7")
+    }
+
+    /// 从任务页某个系统清单点「+」进来时，那个清单在 `listOptions` 里的对应项。
+    ///
+    /// 按 `calendarIdentifier` 找（同名清单只差标识），找不到再退回名字；
+    /// 都不在（比如清单刚被删）就返回 nil，让下面的默认清单兜底。
+    private var preferredListOption: ExternalCalendarOption? {
+        guard let wanted = preferredList else { return nil }
+        if let identifier = wanted.identifier {
+            return listOptions.first { $0.identifier == identifier }
+        }
+        return listOptions.first { $0.title == wanted.title }
     }
 
     /// 清单图标直接放在工具条上：点开就是系统「提醒事项」里的全部清单，

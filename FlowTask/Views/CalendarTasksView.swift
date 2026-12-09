@@ -179,6 +179,9 @@ struct CalendarTasksView: View {
     @AppStorage(CycleSettings.enabledKey) private var cycleTrackingEnabled = true
     /// 今日环配色方案（设置页切换）：月历格与吸顶周条共用这一份。
     @AppStorage(CalendarTodayPalette.storageKey) private var todayPaletteRaw = CalendarTodayPalette.lilac.rawValue
+    /// 经期日又正好是今天时，环要不要换一套单独的颜色（设置 → 日历设置里切换）。
+    @AppStorage(CycleTodayRingStyle.enabledKey) private var separateCycleRing = true
+    @AppStorage(CycleTodayRingStyle.styleKey) private var cycleRingStyleRaw = CycleTodayRingStyle.fallback.rawValue
     /// 系统日程与任务一起显示在任务模块里，不再单独分组。
     @State private var systemEventRows: [SystemEventRow] = []
     @State private var editingEvent: SystemEventRow?
@@ -338,6 +341,17 @@ struct CalendarTasksView: View {
     /// 当前选中的今日环配色（存坏了就回默认浅紫）。
     private var todayPalette: CalendarTodayPalette {
         CalendarTodayPalette(rawValue: todayPaletteRaw) ?? .lilac
+    }
+
+    /// 「今天」那个环的颜色。
+    ///
+    /// 普通日子跟随今日环配色；经期日又正好是今天时，看设置里有没有开单独颜色
+    /// （默认深粉，见 `CycleTodayRingStyle`），没开就还是跟随配色。
+    private func todayRingColor(isCycleDay: Bool) -> Color {
+        if isCycleDay, separateCycleRing {
+            return (CycleTodayRingStyle(rawValue: cycleRingStyleRaw) ?? .fallback).color(for: colorScheme)
+        }
+        return todayPalette.ring(for: colorScheme)
     }
 
     /// 一帧只算一次：`predictedCycleKeys`（内部要重排全部记录、算加权平均）
@@ -1152,8 +1166,10 @@ struct CalendarTasksView: View {
                 if day.isToday {
                     Circle()
                         .strokeBorder(
-                            // 经期日又正好是今天：白色环（黑环压在粉盘上很脏，见月历格子同一处注释）。
-                            day.isCycleDay ? Color.white.opacity(0.95) : todayPalette.ring(for: colorScheme),
+                            // 经期日又正好是今天：默认深粉环（和经期粉同色系但更深一档，
+                            // 黑环压在粉盘上很脏，纯白又和浅粉分不开）。设置里可以改回白色 /
+                            // 浅灰，或者关掉单独颜色、跟随今日环配色 —— 见 `CycleTodayRingStyle`。
+                            todayRingColor(isCycleDay: day.isCycleDay),
                             lineWidth: 1.3
                         )
                         .frame(width: 26, height: 26)
@@ -1479,6 +1495,9 @@ private struct CalendarDayCell: View {
     @Environment(\.colorScheme) private var colorScheme
     /// 今日环配色：设置页切换后，这里跟着 `@AppStorage` 一起变，不用重建格子。
     @AppStorage(CalendarTodayPalette.storageKey) private var todayPaletteRaw = CalendarTodayPalette.lilac.rawValue
+    /// 经期日遇上今天时的单独环色（见 `CycleTodayRingStyle`）。
+    @AppStorage(CycleTodayRingStyle.enabledKey) private var separateCycleRing = true
+    @AppStorage(CycleTodayRingStyle.styleKey) private var cycleRingStyleRaw = CycleTodayRingStyle.fallback.rawValue
     let model: CalendarDayModel
     /// 选中日期的时间戳，父视图算一次传进来，避免每格再跑 `calendar.isDate`。
     let selectedKey: Int
@@ -1502,6 +1521,15 @@ private struct CalendarDayCell: View {
     /// 今日环的颜色（按当前外观取对应那一档）。
     private var todayRingColor: Color {
         todayPalette.ring(for: colorScheme)
+    }
+
+    /// 「今天」那个环最终用的颜色。
+    ///
+    /// 经期日又正好是今天时，默认换成深粉（和经期粉同色系、更深一档，才分得开「盘」和「环」）；
+    /// 设置里可以改成白色 / 浅灰，或者干脆关掉、跟随今日环配色。
+    private var todayRingColorWithCycle: Color {
+        guard model.isCycleDay, separateCycleRing else { return todayRingColor }
+        return (CycleTodayRingStyle(rawValue: cycleRingStyleRaw) ?? .fallback).color(for: colorScheme)
     }
 
     /// 今日数字的颜色：比环深一档，13pt 的小字才读得清。
@@ -1592,16 +1620,13 @@ private struct CalendarDayCell: View {
                 }
 
                 // ⑤ 今天：和经期圆盘同一圆心的环，把数字和农历一起框住。
-                //    颜色跟着「日历设置 → 今日环配色」走，浅色 / 深色外观各取对应那一档。
-                //    经期日又正好是今天时用**白色**：环贴在实心玫红盘的外沿，
-                //    以前用文字主色（浅色外观是黑）在粉盘上压一圈黑边，很脏；
-                //    白环和粉盘、和白字是一套，反而把「今天」框得更清楚。
+                //    普通日子跟着「日历设置 → 今日环配色」走，浅色 / 深色外观各取对应那一档。
+                //    经期日又正好是今天时，环换成**深粉**（默认，可在设置里改）：
+                //    以前用纯白，浅粉盘上白环太淡，「今天」和「经期」糊成一团；
+                //    深粉和粉盘同色系、明显更深，两个信息一眼分开。
                 if model.isToday {
                     Circle()
-                        .strokeBorder(
-                            model.isCycleDay ? Color.white.opacity(0.95) : todayRingColor,
-                            lineWidth: 1.6
-                        )
+                        .strokeBorder(todayRingColorWithCycle, lineWidth: 1.6)
                         .frame(width: ringSize, height: ringSize)
                 }
             }
